@@ -1,4 +1,4 @@
-const CACHE_NAME = "spool-drawings-shell-v2";
+const CACHE_NAME = "spool-drawings-shell-v3";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -33,16 +33,16 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   if (url.origin !== self.location.origin) return;
 
+  // Network-first so updates to app.js / config.js apply immediately; fallback to cache offline
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request).then((resp) => {
+    fetch(event.request)
+      .then((resp) => {
         if (resp && resp.status === 200) {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
         }
         return resp;
-      });
-    })
+      })
+      .catch(() => caches.match(event.request))
   );
 });

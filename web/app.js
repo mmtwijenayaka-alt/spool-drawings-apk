@@ -152,10 +152,10 @@
           throw new Error(`Supabase error ${resp.status}: ${await resp.text()}`);
         }
         const page = await resp.json();
+        if (page.length === 0) break;
         allRows.push(...page);
         showProgress(`Fetched ${allRows.length} drawing(s) from cloud...`, 50);
-        if (page.length < pageSize) break;
-        offset += pageSize;
+        offset += page.length;
       }
 
       showProgress(`Saving ${allRows.length} drawing(s) locally...`, 85);
