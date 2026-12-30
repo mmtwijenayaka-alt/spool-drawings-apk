@@ -128,6 +128,29 @@ def scan_folders(
     return items
 
 
+def fetch_all_existing(client: Client, table_name: str, emit: Callable[[str], None]) -> dict[str, dict]:
+    """Fetch all existing drawing records from Supabase using 1,000-row pagination."""
+    existing_map: dict[str, dict] = {}
+    page_size = 1000
+    offset = 0
+    while True:
+        resp = (
+            client.table(table_name)
+            .select("id,file_hash,storage_path")
+            .range(offset, offset + page_size - 1)
+            .execute()
+        )
+        rows = resp.data or []
+        for row in rows:
+            existing_map[row["id"]] = row
+        if len(rows) < page_size:
+            break
+        offset += page_size
+        if offset % 10000 == 0:
+            emit(f"[CLOUD] Loaded {offset} existing records...")
+    return existing_map
+
+
 def sync_to_supabase(
     config: SyncConfig,
     log: Optional[Callable[[str], None]] = None,
@@ -149,8 +172,8 @@ def sync_to_supabase(
     local_items = scan_folders(config.folders, log=emit)
 
     emit(f"[CLOUD] Fetching existing drawing index from '{config.table_name}'...")
-    existing_resp = client.table(config.table_name).select("id,file_hash,storage_path").execute()
-    existing_map = {row["id"]: row for row in (existing_resp.data or [])}
+    existing_map = fetch_all_existing(client, config.table_name, emit)
+    emit(f"[CLOUD] Found {len(existing_map)} existing record(s) in cloud.")
 
     uploaded = 0
     skipped = 0

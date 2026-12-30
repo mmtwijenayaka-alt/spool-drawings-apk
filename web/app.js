@@ -1,7 +1,10 @@
 (() => {
   const SETTINGS_KEY = "spool_checker_settings_v1";
 
+  const PAGE_SIZE = 100;
   let drawings = [];
+  let filteredDrawings = [];
+  let visibleCount = PAGE_SIZE;
   let cachedPdfMap = new Map();
   let currentDrawing = null;
   let currentBlobUrl = null;
@@ -133,20 +136,35 @@
     }
 
     els.syncCloudBtn.disabled = true;
-    showProgress("Pushing pending checks & syncing drawing list...", 30);
+    showProgress("Pushing pending checks & syncing drawing list...", 10);
     try {
       await pushPendingUpdates(cfg);
 
-      const url = `${cfg.supabaseUrl}/rest/v1/${encodeURIComponent(cfg.tableName)}?select=*&order=folder_label.asc,spool_name.asc`;
-      const resp = await fetch(url, { headers: supabaseHeaders(cfg) });
-      if (!resp.ok) {
-        throw new Error(`Supabase error ${resp.status}: ${await resp.text()}`);
+      const pageSize = 1000;
+      let offset = 0;
+      const allRows = [];
+      while (true) {
+        const url = `${cfg.supabaseUrl}/rest/v1/${encodeURIComponent(cfg.tableName)}?select=*&order=id.asc`;
+        const resp = await fetch(url, {
+          headers: supabaseHeaders(cfg, {
+            Range: `${offset}-${offset + pageSize - 1}`
+          })
+        });
+        if (!resp.ok) {
+          throw new Error(`Supabase error ${resp.status}: ${await resp.text()}`);
+        }
+        const page = await resp.json();
+        allRows.push(...page);
+        showProgress(`Fetched ${allRows.length} drawing(s) from cloud...`, 50);
+        if (page.length < pageSize) break;
+        offset += pageSize;
       }
-      const rows = await resp.json();
-      await window.SpoolDB.replaceDrawings(rows);
+
+      showProgress(`Saving ${allRows.length} drawing(s) locally...`, 85);
+      await window.SpoolDB.replaceDrawings(allRows);
       await loadLocalState();
-      showProgress(`Synced ${rows.length} drawing(s) from cloud.`, 100);
-      setTimeout(hideProgress, 1800);
+      showProgress(`Synced ${allRows.length} drawing(s) from cloud.`, 100);
+      setTimeout(hideProgress, 2000);
     } catch (err) {
       hideProgress();
       alert(`Cloud sync failed: ${err.message}`);
@@ -182,14 +200,23 @@
       await syncFromCloud();
     }
 
-    const toDownload = drawings.filter((d) => {
+    const targetList = filteredDrawings.length ? filteredDrawings : drawings;
+    const toDownload = targetList.filter((d) => {
       const cached = cachedPdfMap.get(d.id);
       return !cached || cached.file_hash !== d.file_hash;
     });
 
     if (!toDownload.length) {
-      alert("All synced drawings are already saved offline on this device!");
+      alert("All matching drawings are already saved offline on this device!");
       return;
+    }
+
+    if (toDownload.length > 500) {
+      const ok = confirm(
+        `You are about to download ${toDownload.length} PDFs for offline use. ` +
+        `Tip: Filter by a specific folder first to download smaller batches.\n\nContinue downloading ${toDownload.length} PDFs?`
+      );
+      if (!ok) return;
     }
 
     els.downloadAllBtn.disabled = true;
@@ -258,12 +285,14 @@
     els.statOffline.textContent = drawings.filter((d) => cachedPdfMap.has(d.id)).length;
   }
 
-  function renderList() {
+  function renderList(resetPage = true) {
+    if (resetPage) visibleCount = PAGE_SIZE;
+
     const q = els.searchInput.value.trim().toLowerCase();
     const folder = els.folderFilter.value;
     const status = els.statusFilter.value;
 
-    const filtered = drawings.filter((d) => {
+    filteredDrawings = drawings.filter((d) => {
       if (folder && d.folder_label !== folder) return false;
       if (status === "__offline__" && !cachedPdfMap.has(d.id)) return false;
       if (status && status !== "__offline__" && d.status !== status) return false;
@@ -277,7 +306,8 @@
     els.emptyState.classList.toggle("hidden", drawings.length > 0);
     els.drawingsList.innerHTML = "";
 
-    for (const item of filtered) {
+    const slice = filteredDrawings.slice(0, visibleCount);
+    for (const item of slice) {
       const isCached = cachedPdfMap.has(item.id);
       const card = document.createElement("article");
       card.className = "drawing-card";
@@ -297,6 +327,18 @@
       `;
       card.addEventListener("click", () => openViewer(item));
       els.drawingsList.appendChild(card);
+    }
+
+    if (filteredDrawings.length > visibleCount) {
+      const moreBtn = document.createElement("button");
+      moreBtn.className = "btn btn-primary full-width";
+      moreBtn.style.gridColumn = "1 / -1";
+      moreBtn.textContent = `Load More (${visibleCount} of ${filteredDrawings.length} shown)`;
+      moreBtn.addEventListener("click", () => {
+        visibleCount += PAGE_SIZE;
+        renderList(false);
+      });
+      els.drawingsList.appendChild(moreBtn);
     }
   }
 

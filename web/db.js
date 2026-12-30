@@ -54,16 +54,26 @@ async function idbPut(storeName, value) {
 
 async function idbReplaceDrawings(drawings) {
   const db = await openDb();
-  return new Promise((resolve, reject) => {
+  await new Promise((resolve, reject) => {
     const tx = db.transaction("drawings", "readwrite");
-    const store = tx.objectStore("drawings");
-    store.clear();
-    for (const item of drawings) {
-      store.put(item);
-    }
+    tx.objectStore("drawings").clear();
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+
+  const CHUNK_SIZE = 5000;
+  for (let i = 0; i < drawings.length; i += CHUNK_SIZE) {
+    const slice = drawings.slice(i, i + CHUNK_SIZE);
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("drawings", "readwrite");
+      const store = tx.objectStore("drawings");
+      for (const item of slice) {
+        store.put(item);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
 }
 
 async function idbDelete(storeName, key) {
