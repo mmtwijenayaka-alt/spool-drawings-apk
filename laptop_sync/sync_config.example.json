@@ -1,0 +1,23 @@
+{
+  "supabase_url": "https://YOUR_PROJECT_ID.supabase.co",
+  "supabase_key": "YOUR_SUPABASE_ANON_OR_SERVICE_KEY",
+  "bucket_name": "spool-pdfs",
+  "table_name": "spool_drawings",
+  "delete_missing_from_cloud": false,
+  "folders": [
+    {
+      "id": "area-1-piping",
+      "label": "Area 1 - Piping Spools",
+      "path": "C:\\Drawings\\Area1",
+      "enabled": true,
+      "include_subfolders": true
+    },
+    {
+      "id": "area-2-isometrics",
+      "label": "Area 2 - Isometric Spools",
+      "path": "C:\\Drawings\\Area2",
+      "enabled": true,
+      "include_subfolders": true
+    }
+  ]
+}

@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0284c7" />
+  <title>Spool Drawings Checker</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="./icons/icon.svg" alt="Logo" class="brand-icon" />
+      <div>
+        <h1>Spool Drawings Checker</h1>
+        <p id="connectionBadge" class="subtitle">Checking connection...</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="syncCloudBtn" class="btn btn-primary" title="Fetch latest list & push pending checks">
+        Sync Cloud
+      </button>
+      <button id="downloadAllBtn" class="btn btn-accent" title="Download all PDFs for offline use without laptop">
+        Save All Offline
+      </button>
+      <button id="settingsBtn" class="btn btn-ghost" title="Cloud & Inspector Settings">
+        Settings
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="syncProgressBanner" class="banner hidden">
+      <span id="syncProgressText">Syncing...</span>
+      <div class="progress-track">
+        <div id="syncProgressBar" class="progress-fill"></div>
+      </div>
+    </section>
+
+    <section class="stats-grid">
+      <div class="stat-card">
+        <span class="stat-label">Total Spools</span>
+        <strong id="statTotal" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card stat-checked">
+        <span class="stat-label">Checked</span>
+        <strong id="statChecked" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card stat-pending">
+        <span class="stat-label">Pending</span>
+        <strong id="statPending" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card stat-issue">
+        <span class="stat-label">Issue / Hold</span>
+        <strong id="statIssue" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card stat-offline">
+        <span class="stat-label">Offline Ready</span>
+        <strong id="statOffline" class="stat-value">0</strong>
+      </div>
+    </section>
+
+    <section class="filters-bar">
+      <input
+        id="searchInput"
+        type="search"
+        placeholder="Search spool name or path..."
+        autocomplete="off"
+      />
+      <select id="folderFilter">
+        <option value="">All Folders</option>
+      </select>
+      <select id="statusFilter">
+        <option value="">All Statuses</option>
+        <option value="Pending">Pending</option>
+        <option value="Checked">Checked</option>
+        <option value="Issue">Issue</option>
+        <option value="__offline__">Offline Cached Only</option>
+      </select>
+    </section>
+
+    <section id="emptyState" class="empty-state hidden">
+      <h2>No Spool Drawings Loaded</h2>
+      <p>
+        1. Configure your Supabase URL &amp; Key in <strong>Settings</strong> (or run Laptop Sync App).<br />
+        2. Tap <strong>Sync Cloud</strong> to load drawings synced from your laptop.<br />
+        3. Tap <strong>Save All Offline</strong> so every PDF opens even without internet or laptop.
+      </p>
+    </section>
+
+    <section id="drawingsList" class="drawings-grid"></section>
+  </main>
+
+  <!-- Drawing Viewer & Checking Modal -->
+  <div id="viewerModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-viewer">
+      <div class="modal-header">
+        <div>
+          <h2 id="viewerTitle">Spool Drawing</h2>
+          <p id="viewerMeta" class="subtitle"></p>
+        </div>
+        <button id="closeViewerBtn" class="btn btn-ghost">Close</button>
+      </div>
+
+      <div class="viewer-body">
+        <div class="pdf-pane">
+          <div id="pdfStatusMsg" class="pdf-status hidden">Loading PDF...</div>
+          <iframe id="pdfFrame" class="pdf-frame" title="Spool PDF Viewer"></iframe>
+          <div class="pdf-actions-bar">
+            <button id="openNativePdfBtn" class="btn btn-primary">Open in Device PDF Viewer</button>
+            <a id="downloadPdfLink" class="btn btn-ghost" download>Download PDF</a>
+          </div>
+        </div>
+
+        <aside class="check-pane">
+          <h3>Inspection Check</h3>
+          <label class="field">
+            <span>Status</span>
+            <select id="checkStatusSelect">
+              <option value="Pending">Pending</option>
+              <option value="Checked">Checked</option>
+              <option value="Issue">Issue / Hold</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Inspector Name</span>
+            <input id="inspectorInput" type="text" placeholder="Your name" />
+          </label>
+          <label class="field">
+            <span>Remarks / Notes</span>
+            <textarea id="remarksInput" rows="4" placeholder="Enter weld/spool check remarks..."></textarea>
+          </label>
+          <button id="saveCheckBtn" class="btn btn-primary full-width">Save Check Result</button>
+          <p id="checkSavedMsg" class="hint-text"></p>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-settings">
+      <div class="modal-header">
+        <h2>Cloud &amp; App Settings</h2>
+        <button id="closeSettingsBtn" class="btn btn-ghost">Close</button>
+      </div>
+      <div class="settings-body">
+        <label class="field">
+          <span>Supabase URL</span>
+          <input id="cfgUrl" type="url" placeholder="https://xxxx.supabase.co" />
+        </label>
+        <label class="field">
+          <span>Supabase Anon Key</span>
+          <input id="cfgKey" type="password" placeholder="eyJ..." />
+        </label>
+        <label class="field">
+          <span>Storage Bucket Name</span>
+          <input id="cfgBucket" type="text" value="spool-pdfs" />
+        </label>
+        <label class="field">
+          <span>Table Name</span>
+          <input id="cfgTable" type="text" value="spool_drawings" />
+        </label>
+        <label class="field">
+          <span>Default Inspector Name</span>
+          <input id="cfgInspector" type="text" placeholder="e.g. Movindu" />
+        </label>
+        <button id="saveSettingsBtn" class="btn btn-primary full-width">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./config.js"></script>
+  <script src="./db.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

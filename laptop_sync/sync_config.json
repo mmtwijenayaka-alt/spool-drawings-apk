@@ -1,0 +1,16 @@
+{
+  "supabase_url": "https://akxwvoqrknexcpgfxyrm.supabase.co",
+  "supabase_key": "sb_publishable_RAc29rlCQvDOiGRP8iLhuA_Cs0pZD9w",
+  "bucket_name": "spool-pdfs",
+  "table_name": "spool_drawings",
+  "delete_missing_from_cloud": false,
+  "folders": [
+    {
+      "id": "290092",
+      "label": "290092",
+      "path": "C:\\Users\\Mmudalige\\OneDrive - The Shaw Group\\545-290092-MERAM PROJECT (JV NPCC-TR) - 14.4 Piping Spool Drawings\\290092",
+      "enabled": true,
+      "include_subfolders": true
+    }
+  ]
+}
