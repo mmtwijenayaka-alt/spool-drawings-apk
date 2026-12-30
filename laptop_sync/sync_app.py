@@ -18,6 +18,7 @@ from sync_engine import FolderSource, SyncConfig, slugify_id, sync_to_supabase
 APP_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = APP_DIR.parent
 CONFIG_PATH = APP_DIR / "sync_config.json"
+CACHE_PATH = APP_DIR / "sync_cache.json"
 WEB_DIR = PROJECT_ROOT / "web"
 WEB_CONFIG_PATH = WEB_DIR / "config.js"
 
@@ -303,7 +304,7 @@ class SpoolSyncGUI:
                     pct = (current / total * 100) if total else 100
                     self.root.after(0, lambda p=pct: self.progress.configure(value=p))
 
-                sync_to_supabase(self.config, log=self.log, progress=_on_progress)
+                sync_to_supabase(self.config, log=self.log, progress=_on_progress, cache_path=CACHE_PATH)
             except Exception as exc:
                 self.log(f"[ERROR] Sync failed: {exc}")
                 self.root.after(0, lambda e=str(exc): messagebox.showerror("Sync Error", e))
@@ -330,7 +331,7 @@ class SpoolSyncGUI:
 def run_cli_sync() -> int:
     config = SyncConfig.load(CONFIG_PATH)
     write_web_config(config.supabase_url, config.supabase_key, config.bucket_name, config.table_name)
-    summary = sync_to_supabase(config, log=print)
+    summary = sync_to_supabase(config, log=print, cache_path=CACHE_PATH)
     return 1 if summary["failed"] > 0 else 0
 
 

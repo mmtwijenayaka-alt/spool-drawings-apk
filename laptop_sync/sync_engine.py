@@ -1,4 +1,4 @@
-"""Multi-folder PDF scanner and Supabase sync engine for Spool Drawings."""
+"""Multi-folder PDF scanner and high-speed Supabase sync engine for 200,000+ Spool Drawings."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +17,8 @@ from supabase import Client, create_client
 
 DEFAULT_BUCKET = "spool-pdfs"
 DEFAULT_TABLE = "spool_drawings"
+UPLOAD_WORKERS = 8
+DB_BATCH_SIZE = 500
 
 
 @dataclass
@@ -87,6 +91,23 @@ def make_record_id(folder_id: str, relative_path: str) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:24]
 
 
+def _walk_pdfs(root: Path, recursive: bool):
+    """Fast os.scandir-based PDF walker for 200,000+ files."""
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    if entry.is_dir(follow_symlinks=False):
+                        if recursive:
+                            stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(".pdf"):
+                        yield Path(entry.path), entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+
+
 def scan_folders(
     folders: list[FolderSource],
     log: Optional[Callable[[str], None]] = None,
@@ -102,16 +123,9 @@ def scan_folders(
                 log(f"[WARN] Folder not found, skipping: {folder.label} ({folder.path})")
             continue
 
-        pattern = "**/*.pdf" if folder.include_subfolders else "*.pdf"
-        pdf_files = sorted(
-            p for p in root.glob(pattern) if p.is_file() and p.suffix.lower() == ".pdf"
-        )
-        if log:
-            log(f"[SCAN] {folder.label}: found {len(pdf_files)} PDF(s) in {folder.path}")
-
-        for pdf_path in pdf_files:
+        folder_count = 0
+        for pdf_path, stat in _walk_pdfs(root, folder.include_subfolders):
             rel_path = pdf_path.relative_to(root).as_posix()
-            stat = pdf_path.stat()
             storage_path = f"{folder.id}/{rel_path}"
             items.append(
                 {
@@ -123,8 +137,12 @@ def scan_folders(
                     "storage_path": storage_path,
                     "local_path": pdf_path,
                     "file_size": stat.st_size,
+                    "mtime_ns": stat.st_mtime_ns,
                 }
             )
+            folder_count += 1
+        if log:
+            log(f"[SCAN] {folder.label}: found {folder_count} PDF(s) in {folder.path}")
     return items
 
 
@@ -151,12 +169,31 @@ def fetch_all_existing(client: Client, table_name: str, emit: Callable[[str], No
     return existing_map
 
 
+def _load_local_cache(cache_path: Optional[Path]) -> dict[str, dict]:
+    if not cache_path or not cache_path.exists():
+        return {}
+    try:
+        return json.loads(cache_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_local_cache(cache_path: Optional[Path], cache: dict[str, dict]) -> None:
+    if not cache_path:
+        return
+    try:
+        cache_path.write_text(json.dumps(cache), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def sync_to_supabase(
     config: SyncConfig,
     log: Optional[Callable[[str], None]] = None,
     progress: Optional[Callable[[int, int], None]] = None,
+    cache_path: Optional[Path] = None,
 ) -> dict:
-    """Sync all enabled local PDF folders to Supabase Storage and Database."""
+    """Sync all enabled local PDF folders to Supabase Storage and Database (parallel + resumable)."""
     if not config.supabase_url or not config.supabase_key:
         raise ValueError("Supabase URL and Key are required before syncing.")
 
@@ -170,35 +207,73 @@ def sync_to_supabase(
 
     client: Client = create_client(config.supabase_url, config.supabase_key)
     local_items = scan_folders(config.folders, log=emit)
+    total = len(local_items)
 
     emit(f"[CLOUD] Fetching existing drawing index from '{config.table_name}'...")
     existing_map = fetch_all_existing(client, config.table_name, emit)
     emit(f"[CLOUD] Found {len(existing_map)} existing record(s) in cloud.")
 
-    uploaded = 0
+    local_cache = _load_local_cache(cache_path)
+    to_process: list[dict] = []
     skipped = 0
+
+    for item in local_items:
+        rec_id = item["id"]
+        existing = existing_map.get(rec_id)
+        cached = local_cache.get(rec_id)
+        if (
+            existing
+            and cached
+            and cached.get("size") == item["file_size"]
+            and cached.get("mtime_ns") == item["mtime_ns"]
+            and cached.get("hash") == existing.get("file_hash")
+        ):
+            skipped += 1
+            continue
+        to_process.append(item)
+
+    emit(f"[PLAN] Total: {total} | Fast-skipped unchanged: {skipped} | To check/upload: {len(to_process)}")
+
+    thread_local = threading.local()
+    lock = threading.Lock()
+    uploaded = 0
     failed = 0
-    total = len(local_items)
+    processed = skipped
+    pending_db_rows: list[dict] = []
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    for idx, item in enumerate(local_items, start=1):
-        if progress:
-            progress(idx, total)
+    def get_worker_client() -> Client:
+        c = getattr(thread_local, "client", None)
+        if c is None:
+            c = create_client(config.supabase_url, config.supabase_key)
+            thread_local.client = c
+        return c
 
+    def flush_db_batch(force: bool = False) -> None:
+        nonlocal pending_db_rows
+        if not pending_db_rows:
+            return
+        if not force and len(pending_db_rows) < DB_BATCH_SIZE:
+            return
+        batch = pending_db_rows
+        pending_db_rows = []
+        client.table(config.table_name).upsert(batch, on_conflict="id").execute()
+        _save_local_cache(cache_path, local_cache)
+
+    def process_one(item: dict) -> tuple[str, Optional[dict], Optional[str]]:
         local_path: Path = item["local_path"]
+        rec_id = item["id"]
         try:
             file_hash = compute_sha256(local_path)
-            existing = existing_map.get(item["id"])
-
+            existing = existing_map.get(rec_id)
             if existing and existing.get("file_hash") == file_hash:
-                skipped += 1
-                continue
+                return ("skipped", {"id": rec_id, "size": item["file_size"], "mtime_ns": item["mtime_ns"], "hash": file_hash}, None)
 
-            emit(f"[UPLOAD {idx}/{total}] {item['folder_label']} / {item['relative_path']}")
+            wc = get_worker_client()
             with local_path.open("rb") as f:
                 pdf_bytes = f.read()
 
-            client.storage.from_(config.bucket_name).upload(
+            wc.storage.from_(config.bucket_name).upload(
                 path=item["storage_path"],
                 file=pdf_bytes,
                 file_options={
@@ -206,9 +281,8 @@ def sync_to_supabase(
                     "upsert": "true",
                 },
             )
-
             row_payload = {
-                "id": item["id"],
+                "id": rec_id,
                 "spool_name": item["spool_name"],
                 "folder_id": item["folder_id"],
                 "folder_label": item["folder_label"],
@@ -218,26 +292,64 @@ def sync_to_supabase(
                 "file_size": item["file_size"],
                 "updated_at": now_iso,
             }
-            # Upsert preserves status, remarks, checked_by, checked_at on existing rows
-            client.table(config.table_name).upsert(row_payload, on_conflict="id").execute()
-            uploaded += 1
+            cache_entry = {"id": rec_id, "size": item["file_size"], "mtime_ns": item["mtime_ns"], "hash": file_hash}
+            return ("uploaded", (row_payload, cache_entry), None)
         except Exception as exc:
-            failed += 1
-            emit(f"[ERROR] Failed {item['relative_path']}: {exc}")
+            return ("failed", None, f"{item['relative_path']}: {exc}")
+
+    if progress:
+        progress(processed, total)
+
+    with ThreadPoolExecutor(max_workers=UPLOAD_WORKERS) as pool:
+        futures = [pool.submit(process_one, item) for item in to_process]
+        for fut in as_completed(futures):
+            status, payload, err = fut.result()
+            with lock:
+                processed += 1
+                if status == "skipped" and payload:
+                    skipped += 1
+                    local_cache[payload["id"]] = {
+                        "size": payload["size"],
+                        "mtime_ns": payload["mtime_ns"],
+                        "hash": payload["hash"],
+                    }
+                elif status == "uploaded" and payload:
+                    row_payload, cache_entry = payload
+                    uploaded += 1
+                    pending_db_rows.append(row_payload)
+                    local_cache[cache_entry["id"]] = {
+                        "size": cache_entry["size"],
+                        "mtime_ns": cache_entry["mtime_ns"],
+                        "hash": cache_entry["hash"],
+                    }
+                    flush_db_batch(force=False)
+                else:
+                    failed += 1
+                    if err:
+                        emit(f"[ERROR] Failed {err}")
+
+                if processed % 100 == 0 or processed == total:
+                    if progress:
+                        progress(processed, total)
+                    emit(f"[PROGRESS] {processed}/{total} processed (Uploaded: {uploaded}, Skipped: {skipped}, Failed: {failed})")
+
+    flush_db_batch(force=True)
+    _save_local_cache(cache_path, local_cache)
 
     deleted = 0
     if config.delete_missing_from_cloud:
         local_ids = {item["id"] for item in local_items}
         stale_ids = [row_id for row_id in existing_map if row_id not in local_ids]
-        for stale_id in stale_ids:
+        for i in range(0, len(stale_ids), 100):
+            chunk_ids = stale_ids[i : i + 100]
             try:
-                stale_path = existing_map[stale_id].get("storage_path")
-                if stale_path:
-                    client.storage.from_(config.bucket_name).remove([stale_path])
-                client.table(config.table_name).delete().eq("id", stale_id).execute()
-                deleted += 1
+                paths = [existing_map[sid]["storage_path"] for sid in chunk_ids if existing_map[sid].get("storage_path")]
+                if paths:
+                    client.storage.from_(config.bucket_name).remove(paths)
+                client.table(config.table_name).delete().in_("id", chunk_ids).execute()
+                deleted += len(chunk_ids)
             except Exception as exc:
-                emit(f"[WARN] Could not remove stale record {stale_id}: {exc}")
+                emit(f"[WARN] Could not remove stale batch: {exc}")
 
     summary = {
         "total_scanned": total,
