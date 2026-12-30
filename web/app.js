@@ -144,11 +144,9 @@
       let offset = 0;
       const allRows = [];
       while (true) {
-        const url = `${cfg.supabaseUrl}/rest/v1/${encodeURIComponent(cfg.tableName)}?select=*&order=id.asc`;
+        const url = `${cfg.supabaseUrl}/rest/v1/${encodeURIComponent(cfg.tableName)}?select=*&order=id.asc&limit=${pageSize}&offset=${offset}`;
         const resp = await fetch(url, {
-          headers: supabaseHeaders(cfg, {
-            Range: `${offset}-${offset + pageSize - 1}`
-          })
+          headers: supabaseHeaders(cfg)
         });
         if (!resp.ok) {
           throw new Error(`Supabase error ${resp.status}: ${await resp.text()}`);

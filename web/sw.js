@@ -1,4 +1,4 @@
-const CACHE_NAME = "spool-drawings-shell-v1";
+const CACHE_NAME = "spool-drawings-shell-v2";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
